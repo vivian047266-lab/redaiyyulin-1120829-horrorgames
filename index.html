@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>熱帶禹霖</title>
+
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;overflow:hidden;background:#242424;
+ color:white;font-family:Arial,"Microsoft JhengHei",sans-serif;
+ user-select:none;
+}
+canvas{display:block}
+#hud{
+ position:fixed;top:18px;left:18px;z-index:5;
+ text-shadow:0 2px 8px #000;pointer-events:none;
+}
+#level{font-size:23px;font-weight:bold}
+#objective{font-size:14px;margin-top:9px;color:#eee}
+#clue{
+ position:fixed;top:20%;left:50%;
+ transform:translateX(-50%);
+ font-size:18px;text-align:center;color:white;
+ text-shadow:0 2px 10px black;
+ pointer-events:none;width:85%;
+}
+#message{
+ position:fixed;bottom:17%;left:50%;
+ transform:translateX(-50%);
+ font-size:16px;text-align:center;
+ text-shadow:0 2px 10px black;
+ pointer-events:none;width:90%;
+}
+#crosshair{
+ position:fixed;left:50%;top:50%;
+ transform:translate(-50%,-50%);
+ z-index:4;color:white;font-size:20px;
+ pointer-events:none;
+}
+#flash{
+ position:fixed;inset:0;background:#9b0000;
+ opacity:0;pointer-events:none;z-index:10;
+ transition:opacity .08s;
+}
+.overlay{
+ position:fixed;inset:0;z-index:20;
+ background:rgba(0,0,0,.92);
+ display:flex;align-items:center;
+ justify-content:center;flex-direction:column;
+ text-align:center;padding:25px;
+}
+.overlay h1{font-size:40px;letter-spacing:5px;color:#eee}
+.overlay p{line-height:2;color:#ccc;max-width:480px}
+button{
+ border:1px solid #aaa;background:#222;
+ color:white;padding:14px 35px;
+ font-size:17px;cursor:pointer;
+}
+button:active{background:#555}
+#mobile{
+ display:none;position:fixed;inset:0;
+ z-index:8;pointer-events:none;
+}
+#stickArea{
+ position:absolute;left:20px;bottom:30px;
+ width:130px;height:130px;border:2px solid #aaa;
+ border-radius:50%;background:#ffffff22;
+ pointer-events:auto;touch-action:none;
+}
+#stick{
+ position:absolute;width:48px;height:48px;
+ border-radius:50%;background:#ffffff88;
+ left:39px;top:39px;
+}
+#interact{
+ position:absolute;right:25px;bottom:45px;
+ width:75px;height:75px;border-radius:50%;
+ padding:0;pointer-events:auto;
+ touch-action:none;
+}
+</style>
+</head>
+
+<body>
+
+<div id="hud">
+ <div id="level">1 / 8</div>
+ <div id="objective">正在醒來……</div>
+</div>
+
+<div id="clue"></div>
+<div id="message">WASD 移動 · E 互動</div>
+<div id="crosshair">+</div>
+<div id="flash"></div>
+
+<div id="start" class="overlay">
+ <h1>熱帶禹霖</h1>
+ <p>
+  你在一個陌生的封閉空間醒來。<br>
+  這裡似乎沒有出口。<br>
+  每扇門的背後，都是另一個選擇。<br><br>
+  找到線索、完成任務，選擇正確的門。
+ </p>
+ <p>電腦：WASD 移動、滑鼠轉向、E 互動</p>
+ <p>手機：左側搖桿移動、右側拖曳轉向、互動按鈕</p>
+ <button id="startBtn">點擊開始</button>
+</div>
+
+<div id="ending" class="overlay" style="display:none">
+ <h1>你逃出來了</h1>
+ <p>走廊終於消失在身後。<br>但你真的離開了嗎？</p>
+ <button onclick="location.reload()">重新開始</button>
+</div>
+
+<div id="mobile">
+ <div id="stickArea"><div id="stick"></div></div>
+ <button id="interact">互動</button>
+</div>
+
+<script type="module">
+import * as THREE from
+'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+/* =========================
+   遊戲資料
+========================= */
+
+const levels=[
+ {dir:'left',clueType:'paper',clue:'紙條：往左走，別回頭。',task:'找到走廊裡的紙條。',object:'note'},
+ {dir:'right',clueType:'light',clue:'右邊的燈保持穩定。',task:'檢查走廊的燈。',object:'lamp'},
+ {dir:'left',clueType:'sound',clue:'腳步聲似乎從左邊傳來。',task:'聽聽走廊兩側的聲音。',object:'clock'},
+ {dir:'right',clueType:'count',clue:'右邊有三張椅子。',task:'數一數走廊上的椅子。',object:'chair'},
+ {dir:'left',clueType:'paper',clue:'紙條：左側才是出口。',task:'找出藏起來的紙條。',object:'note'},
+ {dir:'right',clueType:'light',clue:'右側的燈沒有閃爍。',task:'檢查兩側的燈光。',object:'lamp'},
+ {dir:'left',clueType:'sound',clue:'低語聲來自左邊。',task:'尋找聲音的來源。',object:'clock'},
+ {dir:'right',clueType:'count',clue:'右側的椅子數量比較多。',task:'觀察走廊裡的擺設。',object:'chair'}
+];
+
+let currentLevel=0;
+let taskDone=false;
+let completed=false;
+let scareCooldown=false;
+
+const mobileMode='ontouchstart' in window;
+let audioCtx=null;
+let objects=[];
+let interactables=[];
+
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x242424);
+scene.fog=new THREE.FogExp2(0x242424,.025);
+
+const camera=new THREE.PerspectiveCamera(
+ 75,window.innerWidth/window.innerHeight,.1,100
+);
+camera.position.set(0,1.65,5);
+
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth,window.innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled=true;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.15;
+document.body.appendChild(renderer.domElement);
+
+const clock=new THREE.Clock();
+
+/* =========================
+   環境照明：新版亮度
+========================= */
+
+scene.add(new THREE.AmbientLight(0xffffff,.65));
+
+const fillLight=new THREE.DirectionalLight(0xbac8df,.35);
+fillLight.position.set(0,5,3);
+scene.add(fillLight);
+
+const materials={
+ wall:new THREE.MeshStandardMaterial({
+  color:0x777570,roughness:1
+ }),
+ floor:new THREE.MeshStandardMaterial({
+  color:0x454545,roughness:1
+ }),
+ ceiling:new THREE.MeshStandardMaterial({
+  color:0x505050
+ }),
+ door:new THREE.MeshStandardMaterial({
+  color:0x392d27
+ }),
+ metal:new THREE.MeshStandardMaterial({
+  color:0x777777
+ }),
+ wood:new THREE.MeshStandardMaterial({
+  color:0x514034
+ }),
+ paper:new THREE.MeshStandardMaterial({
+  color:0xd8d0b9
+ })
+};
+
+/* =========================
+   音效系統
+========================= */
+
+function initAudio(){
+ if(audioCtx)return;
+ audioCtx=new AudioContext();
+
+ const osc=audioCtx.createOscillator();
+ const gain=audioCtx.createGain();
+
+ osc.type='sine';
+ osc.frequency.value=45;
+ gain.gain.value=.025;
+
+ osc.connect(gain);
+ gain.connect(audioCtx.destination);
+ osc.start();
+}
+
+function playTone(freq=120,duration=.2,volume=.1){
+ if(!audioCtx)return;
+
+ const osc=audioCtx.createOscillator();
+ const gain=audioCtx.createGain();
+
+ osc.frequency.value=freq;
+ osc.type='sine';
+ gain.gain.setValueAtTime(volume,audioCtx.currentTime);
+ gain.gain.exponentialRampToValueAtTime(
+  .001,audioCtx.currentTime+duration
+ );
+
+ osc.connect(gain);
+ gain.connect(audioCtx.destination);
+ osc.start();
+ osc.stop(audioCtx.currentTime+duration);
+}
+
+function playDirectionalSound(side){
+ if(!audioCtx)return;
+
+ const osc=audioCtx.createOscillator();
+ const gain=audioCtx.createGain();
+ const pan=audioCtx.createStereoPanner();
+
+ osc.type='triangle';
+ osc.frequency.value=side==='left'?95:70;
+ pan.pan.value=side==='left'?-0.85:0.85;
+ gain.gain.value=.12;
+
+ osc.connect(pan);
+ pan.connect(gain);
+ gain.connect(audioCtx.destination);
+
+ osc.start();
+ gain.gain.exponentialRampToValueAtTime(
+  .001,audioCtx.currentTime+1.5
+ );
+ osc.stop(audioCtx.currentTime+1.5);
+}
+
+/* =========================
+   場景物件
+========================= */
+
+function box(w,h,d,mat,x,y,z){
+ const mesh=new THREE.Mesh(
+  new THREE.BoxGeometry(w,h,d),mat
+ );
+ mesh.position.set(x,y,z);
+ mesh.castShadow=true;
+ mesh.receiveShadow=true;
+ scene.add(mesh);
+ objects.push(mesh);
+ return mesh;
+}
+
+function addLight(x,y,z,color,intensity=1){
+ const light=new THREE.PointLight(color,intensity,12);
+ light.position.set(x,y,z);
+ scene.add(light);
+ objects.push(light);
+ return light;
+}
+
+function createChair(x,z){
+ const group=new THREE.Group();
+
+ const seat=new THREE.Mesh(
+  new THREE.BoxGeometry(.7,.12,.7),materials.wood
+ );
+ seat.position.y=.6;
+ group.add(seat);
+
+ const back=new THREE.Mesh(
+  new THREE.BoxGeometry(.7,.8,.1),materials.wood
+ );
+ back.position.set(0,1,.3);
+ group.add(back);
+
+ for(let i=0;i<4;i++){
+  const leg=new THREE.Mesh(
+   new THREE.BoxGeometry(.08,.6,.08),materials.wood
+  );
+  leg.position.set(
+   i%2===0?-.27:.27,.3,i<2?-.27:.27
+  );
+  group.add(leg);
+ }
+
+ group.position.set(x,0,z);
+ scene.add(group);
+ objects.push(group);
+
+ interactables.push({
+  mesh:group,type:'chair',name:'椅子',
+  action:()=>inspectObject('chair')
+ });
+}
+
+function createCabinet(x,z){
+ const group=new THREE.Group();
+
+ const body=new THREE.Mesh(
+  new THREE.BoxGeometry(.9,1.8,.6),materials.wood
+ );
+ body.position.y=.9;
+ group.add(body);
+
+ const knob=new THREE.Mesh(
+  new THREE.SphereGeometry(.045,8,8),materials.metal
+ );
+ knob.position.set(.3,.9,.32);
+ group.add(knob);
+
+ group.position.set(x,0,z);
+ scene.add(group);
+ objects.push(group);
+
+ interactables.push({
+  mesh:group,type:'cabinet',name:'舊櫃子',
+  action:()=>{
+   showMessage('你打開了櫃子……');
+   playTone(60,.7,.2);
+   randomScare(.3);
+  }
+ });
+}
+
+function createNote(x,z,text){
+ const mesh=box(.45,.32,.04,materials.paper,x,1.4,z);
+
+ interactables.push({
+  mesh,type:'note',name:'紙條',
+  action:()=>{
+   showMessage(text);
+   inspectObject('note');
+  }
+ });
+}
+
+function createClock(x,z){
+ const mesh=new THREE.Mesh(
+  new THREE.CylinderGeometry(.28,.28,.08,24),
+  materials.metal
+ );
+ mesh.rotation.x=Math.PI/2;
+ mesh.position.set(x,1.8,z);
+ scene.add(mesh);
+ objects.push(mesh);
+
+ interactables.push({
+  mesh,type:'clock',name:'時鐘',
+  action:()=>{
+   showMessage('時鐘停在 03:17。');
+   inspectObject('clock');
+  }
+ });
+}
+
+/* =========================
+   走廊生成
+========================= */
+
+function clearLevel(){
+ objects.forEach(o=>scene.remove(o));
+ objects=[];
+ interactables=[];
+}
+
+function createCorridor(){
+ box(9,.3,28,materials.floor,0,-.2,-7);
+ box(9,.3,28,materials.ceiling,0,3.5,-7);
+ box(.3,3.5,28,materials.wall,-4.5,1.6,-7);
+ box(.3,3.5,28,materials.wall,4.5,1.6,-7);
+
+ for(let i=0;i<4;i++){
+  const lamp=addLight(0,3,-i*6,0xffd8a0,1.5);
+  box(.8,.08,.3,materials.metal,0,3.25,-i*6);
+  lamp.userData.flicker=i%2===0;
+ }
+
+ const left=box(1.8,2.5,.15,materials.door,-2.6,1.25,-18);
+ const right=box(1.8,2.5,.15,materials.door,2.6,1.25,-18);
+
+ interactables.push({
+  mesh:left,type:'door',name:'左邊的門',
+  action:()=>chooseDoor('left')
+ });
+
+ interactables.push({
+  mesh:right,type:'door',name:'右邊的門',
+  action:()=>chooseDoor('right')
+ });
+}
+
+/* =========================
+   關卡生成
+========================= */
+
+function buildLevel(){
+ clearLevel();
+
+ taskDone=false;
+ camera.position.set(0,1.65,5);
+
+ const data=levels[currentLevel];
+
+ createCorridor();
+
+ for(let i=0;i<3;i++){
+  createChair(i%2===0?-2.7:2.7,-3-i*2.1);
+ }
+
+ createCabinet(-3.4,-8);
+ createClock(3.4,-11);
+
+ createNote(-3.7,-5,data.clue);
+
+ const leftLight=addLight(-2.6,2.7,-17,0xffcc88,1.5);
+ const rightLight=addLight(2.6,2.7,-17,0xffcc88,1.5);
+
+ if(data.clueType==='light'){
+  if(data.dir==='left'){
+   rightLight.intensity=.1;
+   rightLight.userData.flicker=true;
+  }else{
+   leftLight.intensity=.1;
+   leftLight.userData.flicker=true;
+  }
+ }
+
+ if(data.clueType==='count'){
+  const count=data.dir==='left'?2:4;
+  for(let i=0;i<count;i++){
+   createChair(
+    data.dir==='left'?-2.7:2.7,
+    -11-i*.9
+   );
+  }
+ }
+
+ document.getElementById('level').textContent=
+  `${currentLevel+1} / 8`;
+
+ document.getElementById('objective').textContent=
+  '任務：'+data.task;
+
+ document.getElementById('clue').textContent=
+  '完成任務以取得方向線索';
+
+ showMessage('你醒來了……');
+}
+
+/* =========================
+   任務系統
+========================= */
+
+function completeTask(){
+ if(taskDone)return;
+
+ taskDone=true;
+
+ const data=levels[currentLevel];
+
+ document.getElementById('clue').textContent=data.clue;
+
+ showMessage('任務完成。線索已解鎖。');
+
+ if(data.clueType==='sound'){
+  playDirectionalSound(data.dir);
+ }
+}
+
+function inspectObject(type){
+ const data=levels[currentLevel];
+
+ if(type===data.object){
+  completeTask();
+ }else{
+  showMessage('這個物件似乎沒有特別之處。');
+  randomScare(.12);
+ }
+}
+
+/* =========================
+   驚嚇系統
+========================= */
+
+function randomScare(probability){
+ if(scareCooldown)return;
+ if(Math.random()>probability)return;
+
+ scareCooldown=true;
+
+ const flash=document.getElementById('flash');
+ flash.style.opacity='.8';
+
+ playTone(45,.8,.3);
+
+ const shadow=new THREE.Mesh(
+  new THREE.SphereGeometry(.8,12,12),
+  new THREE.MeshBasicMaterial({color:0x000000})
+ );
+
+ shadow.scale.set(.7,2,.3);
+ shadow.position.copy(camera.position);
+ shadow.position.add(
+  new THREE.Vector3(0,-.2,-2).applyQuaternion(camera.quaternion)
+ );
+
+ scene.add(shadow);
+
+ setTimeout(()=>{
+  scene.remove(shadow);
+  flash.style.opacity='0';
+  scareCooldown=false;
+ },650);
+}
+
+/* =========================
+   選擇門
+========================= */
+
+function chooseDoor(direction){
+ if(completed)return;
+
+ if(!taskDone){
+  showMessage('你還沒有完成這一關的任務。');
+  return;
+ }
+
+ const data=levels[currentLevel];
+
+ if(direction===data.dir){
+  playTone(350,.4,.15);
+  showMessage('門打開了……');
+
+  setTimeout(()=>{
+   currentLevel++;
+
+   if(currentLevel>=8){
+    completed=true;
+    document.getElementById('ending').style.display='flex';
+    return;
+   }
+
+   buildLevel();
+  },800);
+
+ }else{
+  showMessage('不對……這不是出口。');
+  randomScare(1);
+
+  setTimeout(()=>{
+   currentLevel=0;
+   buildLevel();
+  },1200);
+ }
+}
+
+/* =========================
+   第一人稱控制
+========================= */
+
+const keys={};
+let yaw=0,pitch=0;
+
+document.addEventListener('keydown',e=>{
+ keys[e.code]=true;
+ if(e.code==='KeyE')interact();
+});
+
+document.addEventListener('keyup',e=>{
+ keys[e.code]=false;
+});
+
+document.addEventListener('mousemove',e=>{
+ if(document.pointerLockElement===renderer.domElement){
+  yaw-=e.movementX*.002;
+  pitch-=e.movementY*.002;
+  pitch=THREE.MathUtils.clamp(pitch,-1.3,1.3);
+ }
+});
+
+renderer.domElement.addEventListener('click',()=>{
+ if(!mobileMode &&
+ document.getElementById('start').style.display==='none'){
+  renderer.domElement.requestPointerLock?.();
+ }
+});
+
+function interact(){
+ const raycaster=new THREE.Raycaster();
+ raycaster.setFromCamera(new THREE.Vector2(0,0),camera);
+
+ const meshes=interactables.map(i=>i.mesh);
+ const hits=raycaster.intersectObjects(meshes,true);
+
+ if(hits.length){
+  let hit=hits[0].object;
+
+  let item=interactables.find(i=>
+   i.mesh===hit ||
+   (i.mesh.children&&i.mesh.children.includes(hit))
+  );
+
+  if(!item){
+   item=interactables.find(i=>{
+    const box=new THREE.Box3().setFromObject(i.mesh);
+    return box.containsPoint(hits[0].point);
+   });
+  }
+
+  if(item)item.action();
+ }else{
+  showMessage('附近沒有可以互動的物件。');
+ }
+}
+
+/* =========================
+   手機操作
+========================= */
+
+const mobile=document.getElementById('mobile');
+const stickArea=document.getElementById('stickArea');
+const stick=document.getElementById('stick');
+
+let joy={x:0,y:0};
+let joystickId=null;
+let touchLookId=null;
+let lastTouchX=0,lastTouchY=0;
+
+if(mobileMode){
+ mobile.style.display='block';
+
+ stickArea.addEventListener('touchstart',e=>{
+  const t=e.changedTouches[0];
+  joystickId=t.identifier;
+ },{passive:false});
+
+ stickArea.addEventListener('touchmove',e=>{
+  for(const t of e.changedTouches){
+   if(t.identifier!==joystickId)continue;
+
+   const r=stickArea.getBoundingClientRect();
+   const dx=t.clientX-(r.left+r.width/2);
+   const dy=t.clientY-(r.top+r.height/2);
+   const len=Math.min(42,Math.hypot(dx,dy));
+   const a=Math.atan2(dy,dx);
+
+   joy.x=Math.cos(a)*len/42;
+   joy.y=Math.sin(a)*len/42;
+
+   stick.style.left=(39+joy.x*42)+'px';
+   stick.style.top=(39+joy.y*42)+'px';
+  }
+ },{passive:false});
+
+ stickArea.addEventListener('touchend',e=>{
+  for(const t of e.changedTouches){
+   if(t.identifier===joystickId){
+    joystickId=null;
+    joy={x:0,y:0};
+    stick.style.left='39px';
+    stick.style.top='39px';
+   }
+  }
+ });
+
+ document.getElementById('interact').addEventListener(
+  'touchstart',e=>{
+   e.preventDefault();
+   interact();
+  },{passive:false}
+ );
+
+ document.addEventListener('touchstart',e=>{
+  for(const t of e.changedTouches){
+   if(t.clientX>window.innerWidth*.45){
+    touchLookId=t.identifier;
+    lastTouchX=t.clientX;
+    lastTouchY=t.clientY;
+   }
+  }
+ },{passive:true});
+
+ document.addEventListener('touchmove',e=>{
+  for(const t of e.changedTouches){
+   if(t.identifier!==touchLookId)continue;
+
+   yaw-=(t.clientX-lastTouchX)*.005;
+   pitch-=(t.clientY-lastTouchY)*.005;
+   pitch=THREE.MathUtils.clamp(pitch,-1.3,1.3);
+
+   lastTouchX=t.clientX;
+   lastTouchY=t.clientY;
+  }
+ },{passive:true});
+
+ document.addEventListener('touchend',e=>{
+  for(const t of e.changedTouches){
+   if(t.identifier===touchLookId)touchLookId=null;
+  }
+ });
+}
+
+/* =========================
+   更新畫面
+========================= */
+
+function showMessage(text){
+ document.getElementById('message').textContent=text;
+}
+
+function update(){
+ const dt=Math.min(clock.getDelta(),.05);
+
+ camera.rotation.order='YXZ';
+ camera.rotation.y=yaw;
+ camera.rotation.x=pitch;
+
+ let forward=0,side=0;
+
+ if(keys.KeyW)forward=1;
+ if(keys.KeyS)forward=-1;
+ if(keys.KeyA)side=-1;
+ if(keys.KeyD)side=1;
+
+ if(mobileMode){
+  forward=-joy.y;
+  side=joy.x;
+ }
+
+ const direction=new THREE.Vector3(side,0,-forward);
+
+ if(direction.length()>0){
+  direction.normalize();
+  direction.applyAxisAngle(new THREE.Vector3(0,1,0),yaw);
+
+  const next=camera.position.clone().addScaledVector(direction,3*dt);
+
+  next.x=THREE.MathUtils.clamp(next.x,-4,4);
+  next.z=THREE.MathUtils.clamp(next.z,-19,5);
+
+  camera.position.x=next.x;
+  camera.position.z=next.z;
+ }
+
+ scene.traverse(obj=>{
+  if(obj.isPointLight&&obj.userData.flicker){
+   obj.intensity=Math.random()>.08?1.2:.05;
+  }
+ });
+
+ if(Math.random()<.0008){
+  randomScare(.4);
+ }
+}
+
+function animate(){
+ requestAnimationFrame(animate);
+ update();
+ renderer.render(scene,camera);
+}
+
+window.addEventListener('resize',()=>{
+ camera.aspect=window.innerWidth/window.innerHeight;
+ camera.updateProjectionMatrix();
+ renderer.setSize(window.innerWidth,window.innerHeight);
+});
+
+document.getElementById('startBtn').addEventListener('click',()=>{
+ initAudio();
+
+ document.getElementById('start').style.display='none';
+
+ if(!mobileMode){
+  renderer.domElement.requestPointerLock?.();
+ }
+
+ buildLevel();
+});
+
+animate();
+
+</script>
+</body>
+</html>
